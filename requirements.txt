@@ -1,0 +1,6 @@
+streamlit
+pillow
+easyocr
+transformers
+sentencepiece
+torch
