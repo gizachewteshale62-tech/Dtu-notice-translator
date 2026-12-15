@@ -1,6 +1,8 @@
-streamlit
+streamlit>=1.40.0
 pillow
 easyocr
 transformers
 sentencepiece
 torch
+gTTS
+SpeechRecognition

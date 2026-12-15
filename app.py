@@ -1,8 +1,12 @@
+import io
 import time
 import easyocr
 import numpy as np
+import speech_recognition as sr
 import streamlit as st
 import torch
+from gtts import gTTS
+from gtts.lang import tts_langs
 from PIL import Image, ImageEnhance, ImageOps
 from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
@@ -156,18 +160,81 @@ def extract_text_from_image(pil_img: Image.Image, ocr_engine: str) -> tuple[str,
     return extracted.strip(), f"Tesseract ({lang})"
 
 
+def transcribe_voice(audio_bytes: bytes, speech_lang: str) -> str:
+    recognizer = sr.Recognizer()
+    with sr.AudioFile(io.BytesIO(audio_bytes)) as source:
+        audio_data = recognizer.record(source)
+    return recognizer.recognize_google(audio_data, language=speech_lang).strip()
+
+
+@st.cache_data(show_spinner=False)
+def synthesize_speech(text: str, target_lang: str) -> tuple[bytes | None, str | None]:
+    if not text.strip():
+        return None, None
+
+    note = None
+    chosen_lang = target_lang
+    try:
+        supported = tts_langs()
+        if chosen_lang not in supported:
+            note = (
+                f"gTTS language '{chosen_lang}' is unavailable in this environment; "
+                "falling back to English ('en')."
+            )
+            chosen_lang = "en"
+    except Exception:
+        # Proceed directly with target_lang if fetching supported langs fails offline
+        pass
+
+    for lang_try in ([chosen_lang, "en"] if chosen_lang != "en" else ["en"]):
+        try:
+            audio_fp = io.BytesIO()
+            gTTS(text=text, lang=lang_try).write_to_fp(audio_fp)
+            audio_fp.seek(0)
+            if lang_try != target_lang and note is None:
+                note = (
+                    f"gTTS could not synthesize '{target_lang}'; "
+                    f"used '{lang_try}' fallback."
+                )
+            return audio_fp.getvalue(), note
+        except ValueError:
+            continue
+        except Exception as exc:
+            return None, f"Could not generate audio: {exc}"
+
+    return None, f"Text-to-speech is not supported for '{target_lang}'."
+
+
+def run_translation(notice_input: str, direction: str, device_label: str) -> None:
+    start = time.time()
+    with st.spinner("Translating with Meta NLLB-200..."):
+        result = translate_notice(notice_input, direction)
+    elapsed = time.time() - start
+    st.session_state["translated_text"] = result
+    st.session_state["translated_lang"] = (
+        "en" if direction == "Amharic -> English" else "am"
+    )
+    st.session_state["translation_meta"] = (
+        f"Translated in {elapsed:.2f}s using `{MODEL_NAME}` on {device_label}."
+    )
+
+
 def main():
     if "notice_text" not in st.session_state:
         st.session_state["notice_text"] = ""
     if "translated_text" not in st.session_state:
         st.session_state["translated_text"] = ""
+    if "translated_lang" not in st.session_state:
+        st.session_state["translated_lang"] = "en"
+    if "translation_meta" not in st.session_state:
+        st.session_state["translation_meta"] = ""
 
     device_label = "GPU (CUDA)" if torch.cuda.is_available() else "CPU"
 
     with st.container(border=True):
         st.title("📜 University Notice Translator AI")
         st.caption(
-            f"Amharic ↔ English Campus Notice Translator (Meta NLLB-200 + OCR) • Running on {device_label}"
+            f"Amharic ↔ English Campus Notice Translator (NLLB-200, OCR & Voice) • Running on {device_label}"
         )
 
     direction = st.radio(
@@ -177,7 +244,9 @@ def main():
         key="direction",
     )
 
-    tab_ocr, tab_text = st.tabs(["📷 Camera / Image OCR", "✍️ Text Input"])
+    tab_ocr, tab_voice, tab_text = st.tabs(
+        ["📷 Camera / Image OCR", "🎙️ Voice Input", "✍️ Text Input"]
+    )
 
     with tab_ocr:
         ocr_options = ["English (EasyOCR)"]
@@ -233,6 +302,63 @@ def main():
                     except Exception as exc:
                         st.error(f"OCR failed: {exc}")
 
+    with tab_voice:
+        speech_options = {
+            "Amharic (am-ET)": "am-ET",
+            "English (en-US)": "en-US",
+        }
+        default_speech_idx = 0 if direction == "Amharic -> English" else 1
+        spoken_label = st.selectbox(
+            "Spoken Language",
+            options=list(speech_options.keys()),
+            index=default_speech_idx,
+        )
+
+        if hasattr(st, "audio_input"):
+            audio_value = st.audio_input("Record your voice notice")
+        else:
+            audio_value = None
+            st.warning(
+                "Microphone recording requires `streamlit>=1.40.0`. Please upgrade Streamlit."
+            )
+
+        if audio_value is not None:
+            col_v1, col_v2 = st.columns(2)
+            with col_v1:
+                transcribe_only = st.button(
+                    "📝 Transcribe to Text", use_container_width=True
+                )
+            with col_v2:
+                transcribe_and_translate = st.button(
+                    "🎙️ Transcribe & Translate", type="primary", use_container_width=True
+                )
+
+            if transcribe_only or transcribe_and_translate:
+                with st.spinner("Transcribing voice recording..."):
+                    try:
+                        transcript = transcribe_voice(
+                            audio_value.getvalue(), speech_options[spoken_label]
+                        )
+                        if transcript:
+                            st.session_state["notice_text"] = transcript
+                            st.session_state["translated_text"] = ""
+                            st.session_state["translation_meta"] = ""
+                            st.success("Voice transcribed into the notice editor below.")
+                            if transcribe_and_translate:
+                                run_translation(transcript, direction, device_label)
+                        else:
+                            st.warning(
+                                "No speech detected in the recording. Please try again."
+                            )
+                    except sr.UnknownValueError:
+                        st.warning(
+                            "Could not understand the audio clearly. Please speak closer to the mic and try again."
+                        )
+                    except sr.RequestError as exc:
+                        st.error(f"Speech recognition service unavailable: {exc}")
+                    except Exception as exc:
+                        st.error(f"Voice transcription failed: {exc}")
+
     with tab_text:
         st.info(
             "Type or paste your Amharic or English university notice into the editor below, "
@@ -256,29 +382,37 @@ def main():
         if st.button("Clear", use_container_width=True):
             st.session_state["notice_text"] = ""
             st.session_state["translated_text"] = ""
+            st.session_state["translation_meta"] = ""
             st.rerun()
 
     if translate_clicked:
         if not notice_input.strip():
             st.warning("Please enter notice text or extract text from an image first.")
         else:
-            start = time.time()
-            with st.spinner("Translating with Meta NLLB-200..."):
-                result = translate_notice(notice_input, direction)
-            elapsed = time.time() - start
-            st.session_state["translated_text"] = result
-            st.caption(
-                f"Translated in {elapsed:.2f}s using `{MODEL_NAME}` on {device_label}."
-            )
+            run_translation(notice_input, direction, device_label)
 
     if st.session_state["translated_text"]:
         st.subheader("Translated Notice")
+        if st.session_state["translation_meta"]:
+            st.caption(st.session_state["translation_meta"])
         st.text_area(
             "Translated Output",
             value=st.session_state["translated_text"],
             height=220,
             label_visibility="collapsed",
         )
+
+        st.markdown("**🔊 Listen to Translated Notice**")
+        with st.spinner("Generating audio..."):
+            audio_bytes, tts_note = synthesize_speech(
+                st.session_state["translated_text"],
+                st.session_state["translated_lang"],
+            )
+        if audio_bytes:
+            st.audio(audio_bytes, format="audio/mp3")
+        if tts_note:
+            st.caption(tts_note)
+
         st.download_button(
             label="⬇️ Download Translation (.txt)",
             data=st.session_state["translated_text"].encode("utf-8"),
