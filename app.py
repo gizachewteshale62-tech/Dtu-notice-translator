@@ -205,12 +205,25 @@ def synthesize_speech(text: str, target_lang: str) -> tuple[bytes | None, str | 
     return None, f"Text-to-speech is not supported for '{target_lang}'."
 
 
+def reset_approval() -> None:
+    st.session_state["staff_approved"] = False
+
+
+def clear_translation_state() -> None:
+    st.session_state["translated_text"] = ""
+    st.session_state["draft_translation"] = ""
+    st.session_state["translation_meta"] = ""
+    st.session_state["staff_approved"] = False
+
+
 def run_translation(notice_input: str, direction: str, device_label: str) -> None:
     start = time.time()
     with st.spinner("Translating with Meta NLLB-200..."):
         result = translate_notice(notice_input, direction)
     elapsed = time.time() - start
     st.session_state["translated_text"] = result
+    st.session_state["draft_translation"] = result
+    st.session_state["staff_approved"] = False
     st.session_state["translated_lang"] = (
         "en" if direction == "Amharic -> English" else "am"
     )
@@ -224,10 +237,14 @@ def main():
         st.session_state["notice_text"] = ""
     if "translated_text" not in st.session_state:
         st.session_state["translated_text"] = ""
+    if "draft_translation" not in st.session_state:
+        st.session_state["draft_translation"] = ""
     if "translated_lang" not in st.session_state:
         st.session_state["translated_lang"] = "en"
     if "translation_meta" not in st.session_state:
         st.session_state["translation_meta"] = ""
+    if "staff_approved" not in st.session_state:
+        st.session_state["staff_approved"] = False
 
     device_label = "GPU (CUDA)" if torch.cuda.is_available() else "CPU"
 
@@ -291,7 +308,7 @@ def main():
                         )
                         if extracted_text:
                             st.session_state["notice_text"] = extracted_text
-                            st.session_state["translated_text"] = ""
+                            clear_translation_state()
                             st.success(
                                 f"Text extracted using {engine_used}. Review below and translate."
                             )
@@ -341,8 +358,7 @@ def main():
                         )
                         if transcript:
                             st.session_state["notice_text"] = transcript
-                            st.session_state["translated_text"] = ""
-                            st.session_state["translation_meta"] = ""
+                            clear_translation_state()
                             st.success("Voice transcribed into the notice editor below.")
                             if transcribe_and_translate:
                                 run_translation(transcript, direction, device_label)
@@ -381,8 +397,7 @@ def main():
     with col_clr:
         if st.button("Clear", use_container_width=True):
             st.session_state["notice_text"] = ""
-            st.session_state["translated_text"] = ""
-            st.session_state["translation_meta"] = ""
+            clear_translation_state()
             st.rerun()
 
     if translate_clicked:
@@ -392,34 +407,56 @@ def main():
             run_translation(notice_input, direction, device_label)
 
     if st.session_state["translated_text"]:
-        st.subheader("Translated Notice")
+        st.divider()
+        st.subheader("AI Translation Result")
         if st.session_state["translation_meta"]:
             st.caption(st.session_state["translation_meta"])
-        st.text_area(
-            "Translated Output",
-            value=st.session_state["translated_text"],
+
+        st.markdown("### 📝 Human-in-the-Loop Post-Editing & Staff Approval")
+        draft_text = st.text_area(
+            "Draft Translation",
+            key="draft_translation",
             height=220,
-            label_visibility="collapsed",
+            on_change=reset_approval,
+            help="University staff can review and edit the AI draft above before approving.",
         )
 
-        st.markdown("**🔊 Listen to Translated Notice**")
-        with st.spinner("Generating audio..."):
-            audio_bytes, tts_note = synthesize_speech(
-                st.session_state["translated_text"],
-                st.session_state["translated_lang"],
-            )
-        if audio_bytes:
-            st.audio(audio_bytes, format="audio/mp3")
-        if tts_note:
-            st.caption(tts_note)
-
-        st.download_button(
-            label="⬇️ Download Translation (.txt)",
-            data=st.session_state["translated_text"].encode("utf-8"),
-            file_name="translated_notice.txt",
-            mime="text/plain",
-            use_container_width=True,
+        st.warning(
+            "Nothing is published automatically — staff review and approval required."
         )
+
+        approved = st.checkbox(
+            "✅ Approve Final Translation (Staff Verified)",
+            key="staff_approved",
+        )
+
+        if approved:
+            if not draft_text.strip():
+                st.warning("Draft Translation is empty. Please enter text before approving.")
+            else:
+                st.success("Approved for Official Publishing")
+
+                st.markdown("**🔊 Listen to Translated Notice**")
+                with st.spinner("Generating audio..."):
+                    audio_bytes, tts_note = synthesize_speech(
+                        draft_text,
+                        st.session_state["translated_lang"],
+                    )
+                if audio_bytes:
+                    st.audio(audio_bytes, format="audio/mp3")
+                if tts_note:
+                    st.caption(tts_note)
+
+                st.markdown("**📋 Copy Approved Final Text**")
+                st.code(draft_text, language=None)
+
+                st.download_button(
+                    label="⬇️ Download Approved Translation (.txt)",
+                    data=draft_text.encode("utf-8"),
+                    file_name="approved_translated_notice.txt",
+                    mime="text/plain",
+                    use_container_width=True,
+                )
 
 
 if __name__ == "__main__":
