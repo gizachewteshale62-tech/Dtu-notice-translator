@@ -3,6 +3,7 @@ Pillow
 pytesseract
 easyocr
 numpy
+pypdfium2
 transformers
 sentencepiece
 torch

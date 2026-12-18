@@ -1,11 +1,15 @@
+import datetime
 import io
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import time
+from urllib.parse import quote
 import easyocr
 import numpy as np
+import pypdfium2 as pdfium
 import pytesseract
 import speech_recognition as sr
 import streamlit as st
@@ -34,6 +38,53 @@ TESSERACT_LANG_MAP = {
 }
 
 SUPPORTED_AUDIO_TYPES = ["wav", "mp3", "m4a", "ogg", "webm"]
+SUPPORTED_DOC_IMAGE_TYPES = ["png", "jpg", "jpeg", "webp", "bmp", "tiff", "pdf"]
+MAX_PDF_PAGES = 10
+
+ETH_EPOCH_JDN = 1724221  # Meskerem 1, 0001 E.C.
+
+ETHIOPIAN_MONTHS = {
+    "መስከረም": (1, "Meskerem"),
+    "ጥቅምት": (2, "Tikimt"),
+    "ኅዳር": (3, "Hidar"),
+    "ህዳር": (3, "Hidar"),
+    "ታኅሣሥ": (4, "Tahsas"),
+    "ታህሳስ": (4, "Tahsas"),
+    "ታሕሣሥ": (4, "Tahsas"),
+    "ታህሣሥ": (4, "Tahsas"),
+    "ጥር": (5, "Tir"),
+    "የካቲት": (6, "Yekatit"),
+    "መጋቢት": (7, "Megabit"),
+    "ሚያዝያ": (8, "Miyazia"),
+    "ሚያዚያ": (8, "Miyazia"),
+    "ግንቦት": (9, "Ginbot"),
+    "ሰኔ": (10, "Sene"),
+    "ሐምሌ": (11, "Hamle"),
+    "ሀምሌ": (11, "Hamle"),
+    "ሓምሌ": (11, "Hamle"),
+    "ነሐሴ": (12, "Nehase"),
+    "ነሀሴ": (12, "Nehase"),
+    "ነሓሴ": (12, "Nehase"),
+    "ጳጉሜን": (13, "Pagume"),
+    "ጳጉሜ": (13, "Pagume"),
+    "ጷጉሜን": (13, "Pagume"),
+    "ጷጉሜ": (13, "Pagume"),
+}
+
+GREGORIAN_MONTHS = {
+    "jan": 1, "january": 1,
+    "feb": 2, "february": 2,
+    "mar": 3, "march": 3,
+    "apr": 4, "april": 4,
+    "may": 5,
+    "jun": 6, "june": 6,
+    "jul": 7, "july": 7,
+    "aug": 8, "august": 8,
+    "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10,
+    "nov": 11, "november": 11,
+    "dec": 12, "december": 12,
+}
 
 st.set_page_config(
     page_title="University Notice Translator AI",
@@ -180,6 +231,332 @@ def extract_text_from_image(pil_img: Image.Image, ocr_engine: str) -> tuple[str,
     processed_image = preprocess_for_tesseract(pil_img)
     extracted = pytesseract.image_to_string(processed_image, lang=lang_code)
     return extracted.strip(), f"Tesseract ({lang_code})"
+
+
+def render_pdf_pages(pdf_bytes: bytes, max_pages: int = MAX_PDF_PAGES) -> tuple[list[Image.Image], int]:
+    """Render up to max_pages of a PDF to PIL images using pypdfium2."""
+    pdf_doc = pdfium.PdfDocument(pdf_bytes)
+    try:
+        total_pages = len(pdf_doc)
+        pages_to_render = min(total_pages, max_pages)
+        rendered: list[Image.Image] = []
+        for idx in range(pages_to_render):
+            page = pdf_doc[idx]
+            try:
+                bitmap = page.render(scale=200 / 72)
+                rendered.append(bitmap.to_pil().convert("RGB"))
+            finally:
+                page.close()
+        return rendered, total_pages
+    finally:
+        pdf_doc.close()
+
+
+def ethiopian_to_gregorian(year: int, month: int, day: int) -> datetime.date | None:
+    """Convert an Ethiopian calendar date (E.C.) to a Gregorian datetime.date."""
+    if not (1900 <= year <= 2150 and 1 <= month <= 13):
+        return None
+    max_day = 6 if (month == 13 and year % 4 == 3) else (5 if month == 13 else 30)
+    if not (1 <= day <= max_day):
+        return None
+
+    jdn = ETH_EPOCH_JDN + 365 * (year - 1) + (year // 4) + 30 * (month - 1) + (day - 1)
+    a = jdn + 32044
+    b = (4 * a + 3) // 146097
+    c = a - (146097 * b) // 4
+    d = (4 * c + 3) // 1461
+    e = c - (1461 * d) // 4
+    m = (5 * e + 2) // 153
+    g_day = e - (153 * m + 2) // 5 + 1
+    g_month = m + 3 - 12 * (m // 10)
+    g_year = 100 * b + d - 4800 + (m // 10)
+    try:
+        return datetime.date(g_year, g_month, g_day)
+    except ValueError:
+        return None
+
+
+def format_ethiopian_time(hour: int, minute: int, period: str) -> str:
+    """Convert Ethiopian local time (+6h offset) to standard 12-hour clock display."""
+    if not (1 <= hour <= 12 and 0 <= minute <= 59):
+        return ""
+    std_hour = (hour + 6) % 12 or 12
+    period_clean = period.strip()
+
+    if any(k in period_clean for k in ("ጠዋት", "ጥዋት", "ከጠዋቱ", "ንጋት", "ረፋድ")):
+        ampm = "PM" if hour == 6 else "AM"
+    elif any(k in period_clean for k in ("ከሰዓት", "ከሰአት", "ቀን", "ከቀኑ")):
+        ampm = "PM"
+    elif any(k in period_clean for k in ("ምሽት", "ከምሽቱ", "ማታ", "ከማታው")):
+        ampm = "AM" if 6 <= hour <= 11 else "PM"
+    elif any(k in period_clean for k in ("ሌሊት", "ለሊት", "ከሌሊቱ")):
+        ampm = "AM"
+    else:
+        ampm = "AM/PM"
+
+    return f"{std_hour}:{minute:02d} {ampm}"
+
+
+def extract_dates_and_times(source_text: str, translated_text: str) -> dict[str, list[str]]:
+    """Extract Ethiopian dates (with Gregorian conversion), Gregorian dates, and Ethiopian local times."""
+    combined = f"{source_text}\n{translated_text}"
+    ethiopian_items: list[str] = []
+    gregorian_items: list[str] = []
+    time_items: list[str] = []
+    converted_greg_dates: set[datetime.date] = set()
+    seen_eth: set[str] = set()
+    seen_greg: set[str] = set()
+    seen_time: set[str] = set()
+
+    month_alternation = "|".join(
+        sorted(ETHIOPIAN_MONTHS.keys(), key=len, reverse=True)
+    )
+
+    # 1a. Ethiopian date ranges: ከመጋቢት 10 እስከ መጋቢት 14 ቀን 2018 ዓ.ም
+    range_pattern = re.compile(
+        rf"ከ\s*({month_alternation})\s+(\d{{1,2}})\s+እስከ\s+({month_alternation})\s+(\d{{1,2}})(?:\s*ቀን)?\s*[,/፣\-]?\s*(\d{{4}})\s*(?:ዓ\.?\s*ም\.?|ዓ/ም)?",
+        re.UNICODE,
+    )
+    for m in range_pattern.finditer(combined):
+        m1_name, d1_s, m2_name, d2_s, y_s = m.groups()
+        y = int(y_s)
+        m1_num, _ = ETHIOPIAN_MONTHS[m1_name]
+        m2_num, _ = ETHIOPIAN_MONTHS[m2_name]
+        d1, d2 = int(d1_s), int(d2_s)
+        g1 = ethiopian_to_gregorian(y, m1_num, d1)
+        g2 = ethiopian_to_gregorian(y, m2_num, d2)
+        if g1 and g2:
+            converted_greg_dates.update([g1, g2])
+            label = (
+                f"{m1_name} {d1} – {m2_name} {d2}, {y} ዓ.ም → "
+                f"{g1.strftime('%b %d, %Y')} – {g2.strftime('%b %d, %Y')}"
+            )
+            if label not in seen_eth:
+                seen_eth.add(label)
+                ethiopian_items.append(label)
+
+    # 1b. Single Ethiopian month-name dates: ታህሳስ 15/2019 ዓ.ም, መጋቢት 14 ቀን 2018 ዓ.ም
+    eth_name_pattern = re.compile(
+        rf"({month_alternation})\s+(\d{{1,2}})(?:\s*ቀን)?\s*[,/፣\-\s]+(\d{{4}})\s*(?:ዓ\.?\s*ም\.?|ዓ/ም|E\.?\s*C\.?)?",
+        re.UNICODE,
+    )
+    for m in eth_name_pattern.finditer(combined):
+        m_name, d_s, y_s = m.groups()
+        m_num, _ = ETHIOPIAN_MONTHS[m_name]
+        d, y = int(d_s), int(y_s)
+        g_date = ethiopian_to_gregorian(y, m_num, d)
+        if g_date:
+            converted_greg_dates.add(g_date)
+            label = f"{m_name} {d}/{y} ዓ.ም → {g_date.strftime('%B %d, %Y')} ({g_date.isoformat()})"
+            if label not in seen_eth:
+                seen_eth.add(label)
+                ethiopian_items.append(label)
+
+    # 1c. Numeric Ethiopian dates marked with ዓ.ም / ዓ/ም / E.C. (DD/MM/YYYY)
+    eth_num_pattern = re.compile(
+        r"\b(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{4})\s*(?:ዓ\.?\s*ም\.?|ዓ/ም|E\.?\s*C\.?)\b"
+    )
+    for m in eth_num_pattern.finditer(combined):
+        d_s, m_s, y_s = m.groups()
+        d, m_num, y = int(d_s), int(m_s), int(y_s)
+        g_date = ethiopian_to_gregorian(y, m_num, d)
+        if g_date:
+            converted_greg_dates.add(g_date)
+            label = f"{d:02d}/{m_num:02d}/{y} ዓ.ም → {g_date.strftime('%B %d, %Y')} ({g_date.isoformat()})"
+            if label not in seen_eth:
+                seen_eth.add(label)
+                ethiopian_items.append(label)
+
+    # 2. Gregorian dates
+    greg_month_alt = "|".join(sorted(GREGORIAN_MONTHS.keys(), key=len, reverse=True))
+    greg_name_1 = re.compile(
+        rf"\b({greg_month_alt})\.?\s+(\d{{1,2}})(?:st|nd|rd|th)?,?\s+(\d{{4}})\b",
+        re.IGNORECASE,
+    )
+    for m in greg_name_1.finditer(combined):
+        m_str, d_s, y_s = m.groups()
+        try:
+            gd = datetime.date(int(y_s), GREGORIAN_MONTHS[m_str.lower()], int(d_s))
+            if gd not in converted_greg_dates:
+                lbl = f"{gd.strftime('%B %d, %Y')} ({gd.isoformat()})"
+                if lbl not in seen_greg:
+                    seen_greg.add(lbl)
+                    gregorian_items.append(lbl)
+        except ValueError:
+            pass
+
+    greg_name_2 = re.compile(
+        rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({greg_month_alt})\.?,?\s+(\d{{4}})\b",
+        re.IGNORECASE,
+    )
+    for m in greg_name_2.finditer(combined):
+        d_s, m_str, y_s = m.groups()
+        try:
+            gd = datetime.date(int(y_s), GREGORIAN_MONTHS[m_str.lower()], int(d_s))
+            if gd not in converted_greg_dates:
+                lbl = f"{gd.strftime('%B %d, %Y')} ({gd.isoformat()})"
+                if lbl not in seen_greg:
+                    seen_greg.add(lbl)
+                    gregorian_items.append(lbl)
+        except ValueError:
+            pass
+
+    greg_iso = re.compile(r"\b(20\d{2})-(\d{2})-(\d{2})\b")
+    for m in greg_iso.finditer(combined):
+        try:
+            gd = datetime.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+            if gd not in converted_greg_dates:
+                lbl = f"{gd.strftime('%B %d, %Y')} ({gd.isoformat()})"
+                if lbl not in seen_greg:
+                    seen_greg.add(lbl)
+                    gregorian_items.append(lbl)
+        except ValueError:
+            pass
+
+    # 3. Ethiopian local times (+6h offset)
+    time_periods = r"(?:ከጠዋቱ|ጠዋት|ጥዋት|ረፋድ|ንጋት|ከሰዓት\s*በኋላ|ከሰአት\s*በኋላ|ከሰዓት|ከሰአት|ከቀኑ|ቀን|ከምሽቱ|ምሽት|ከማታው|ማታ|ከሌሊቱ|ሌሊት|ለሊት)"
+    time_pattern_before = re.compile(
+        rf"({time_periods})\s*(?:በ)?\s*(\d{{1,2}})(?:[:፡](\d{{2}}))?(?:\s*ሰዓት)?",
+        re.UNICODE,
+    )
+    time_pattern_after = re.compile(
+        rf"\b(\d{{1,2}})(?:[:፡](\d{{2}}))?\s*(?:ሰዓት\s*)?({time_periods})",
+        re.UNICODE,
+    )
+    time_pattern_lt = re.compile(
+        r"\b(\d{1,2}):(\d{2})\s*(?:local\s*time|LT|Ethiopian\s*time)\b",
+        re.IGNORECASE,
+    )
+
+    for m in time_pattern_before.finditer(combined):
+        period, h_s, min_s = m.groups()
+        h, mins = int(h_s), int(min_s or 0)
+        std = format_ethiopian_time(h, mins, period)
+        if std:
+            lbl = f"{period} {h}:{mins:02d} (Ethiopian) → {std}"
+            if lbl not in seen_time:
+                seen_time.add(lbl)
+                time_items.append(lbl)
+
+    for m in time_pattern_after.finditer(combined):
+        h_s, min_s, period = m.groups()
+        h, mins = int(h_s), int(min_s or 0)
+        std = format_ethiopian_time(h, mins, period)
+        if std:
+            lbl = f"{period} {h}:{mins:02d} (Ethiopian) → {std}"
+            if lbl not in seen_time:
+                seen_time.add(lbl)
+                time_items.append(lbl)
+
+    for m in time_pattern_lt.finditer(combined):
+        h, mins = int(m.group(1)), int(m.group(2))
+        std = format_ethiopian_time(h, mins, "")
+        if std:
+            lbl = f"{h}:{mins:02d} Local Time → {std}"
+            if lbl not in seen_time:
+                seen_time.add(lbl)
+                time_items.append(lbl)
+
+    return {
+        "ethiopian_dates": ethiopian_items,
+        "gregorian_dates": gregorian_items,
+        "times": time_items,
+    }
+
+
+def _truncate_line(text: str, max_len: int = 180) -> str:
+    cleaned = re.sub(r"\s+", " ", text).strip()
+    if len(cleaned) <= max_len:
+        return cleaned
+    return cleaned[: max_len - 1].rstrip() + "…"
+
+
+def _extract_sentences(text: str) -> list[str]:
+    lines: list[str] = []
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("--- Page "):
+            continue
+        parts = re.split(r"(?<=[.!?።])\s+", line)
+        for p in parts:
+            p = p.strip()
+            if len(p) >= 4:
+                lines.append(p)
+    return lines
+
+
+def build_notice_summary(
+    source_text: str, translated_text: str, extracted_schedule: dict[str, list[str]]
+) -> dict[str, str]:
+    """Generate a lightweight bilingual 3-bullet summary (Who, When/Deadline, Where/Action)."""
+    src_lines = _extract_sentences(source_text)
+    tgt_lines = _extract_sentences(translated_text)
+    all_lines = tgt_lines + src_lines
+
+    who_keywords = (
+        "student", "students", "undergraduate", "postgraduate", "graduate",
+        "staff", "faculty", "instructor", "lecturer", "applicant", "candidate",
+        "all ", "freshman", "senior", "dormitory", "department",
+        "ተማሪ", "ተማሪዎች", "ለሁሉም", "መምህራን", "ሰራተኞች", "ሠራተኞች", "አመልካቾች", "ቅድመ ምረቃ", "ድህረ ምረቃ",
+    )
+    when_keywords = (
+        "deadline", "due", "until", "before", "starting", "from ", "between",
+        "date", "schedule", "exam", "a.m.", "p.m.", "o'clock",
+        "ቀነ-ገደብ", "ቀነ ገደብ", "መጨረሻ", "እስከ", "ከ", "ድረስ", "ዓ.ም", "ቀን", "ሰዓት", "ጠዋት", "ከሰዓት",
+    )
+    where_action_keywords = (
+        "submit", "register", "registration", "apply", "bring", "report", "attend",
+        "pay", "complete", "clearance", "portal", "office", "hall", "room",
+        "library", "registrar", "directorate", "must ", "required", "please",
+        "ምዝገባ", "መመዝገብ", "ማቅረብ", "ማመልከት", "መገኘት", "ማሟላት", "ማስረከብ",
+        "ጽሕፈት ቤት", "ጽህፈት ቤት", "ቢሮ", "አዳራሽ", "ቤተ-መጻሕፍት", "ሬጅስትራር", "ይኖርባቸዋል", "ግዴታ",
+    )
+
+    def pick_match(keywords: tuple[str, ...], fallback_idx: int) -> str:
+        for candidate in tgt_lines:
+            low = candidate.lower()
+            if any(kw in low for kw in keywords):
+                return _truncate_line(candidate)
+        for candidate in src_lines:
+            low = candidate.lower()
+            if any(kw in low for kw in keywords):
+                return _truncate_line(candidate)
+        if all_lines:
+            idx = min(fallback_idx, len(all_lines) - 1)
+            return _truncate_line(all_lines[idx])
+        return "Not specified in notice."
+
+    who_text = pick_match(who_keywords, 0)
+
+    schedule_parts = (
+        extracted_schedule["ethiopian_dates"]
+        + extracted_schedule["gregorian_dates"]
+        + extracted_schedule["times"]
+    )
+    if schedule_parts:
+        when_text = _truncate_line(" | ".join(schedule_parts[:3]), max_len=210)
+    else:
+        when_text = pick_match(when_keywords, 1)
+
+    where_action_text = pick_match(where_action_keywords, 2)
+
+    return {
+        "who": who_text,
+        "when": when_text,
+        "where_action": where_action_text,
+    }
+
+
+def format_share_bundle(summary: dict[str, str], translation_text: str) -> str:
+    """Combine summary key points and full translation into a clean UTF-8 text bundle."""
+    return (
+        "📌 Key Points / ዋና ነጥቦች\n"
+        f"• Who it applies to (ማንን ይመለከታል): {summary['who']}\n"
+        f"• When / Deadline (መቼ ነው / ቀነ-ገደብ): {summary['when']}\n"
+        f"• Where / Action required (የት ነው / ምን መደረግ አለበት): {summary['where_action']}\n\n"
+        "📜 Translated Notice\n"
+        f"{translation_text.strip()}"
+    )
 
 
 def convert_audio_to_pcm_wav(audio_bytes: bytes, file_ext: str) -> bytes:
@@ -358,44 +735,104 @@ def main():
             st.error(tess_error)
 
         input_method = st.radio(
-            "Image Source",
-            options=["Upload Image", "Use Camera"],
+            "Image / PDF Source",
+            options=["Upload Image / PDF", "Use Camera"],
             horizontal=True,
         )
 
         if input_method == "Use Camera":
-            image_file = st.camera_input("Take a photo of the university notice")
+            uploaded_visual = st.camera_input("Take a photo of the university notice")
         else:
-            image_file = st.file_uploader(
-                "Upload notice image (PNG, JPG, JPEG, WEBP)",
-                type=["png", "jpg", "jpeg", "webp"],
+            uploaded_visual = st.file_uploader(
+                "Upload notice image or scanned PDF (PNG, JPG, JPEG, WEBP, PDF)",
+                type=SUPPORTED_DOC_IMAGE_TYPES,
             )
 
-        if image_file is not None:
-            pil_image = Image.open(image_file)
-            st.image(
-                ImageOps.exif_transpose(pil_image),
-                caption="Notice Preview",
-                use_container_width=True,
+        if uploaded_visual is not None:
+            is_pdf = getattr(uploaded_visual, "name", "").lower().endswith(".pdf") or (
+                getattr(uploaded_visual, "type", "") == "application/pdf"
             )
-            if st.button("Extract Text with OCR", type="primary", use_container_width=True):
-                with st.spinner("Preprocessing image & extracting text..."):
-                    try:
-                        extracted_text, engine_used = extract_text_from_image(
-                            pil_image, ocr_engine
+
+            if is_pdf:
+                pdf_bytes = uploaded_visual.getvalue()
+                try:
+                    preview_pages, total_pages = render_pdf_pages(pdf_bytes, max_pages=1)
+                    if total_pages > MAX_PDF_PAGES:
+                        st.info(
+                            f"PDF has {total_pages} pages. OCR will process the first {MAX_PDF_PAGES} pages."
                         )
-                        if extracted_text:
-                            st.session_state["notice_text"] = extracted_text
+                    else:
+                        st.caption(f"PDF loaded: {total_pages} page(s).")
+                    if preview_pages:
+                        st.image(
+                            preview_pages[0],
+                            caption=f"Page 1 of {total_pages} Preview",
+                            use_container_width=True,
+                        )
+                except Exception as exc:
+                    st.error(f"Could not read PDF: {exc}")
+                    preview_pages = []
+                    total_pages = 0
+
+                if total_pages > 0 and st.button(
+                    "Extract Text from PDF with OCR",
+                    type="primary",
+                    use_container_width=True,
+                ):
+                    progress_bar = st.progress(0, text="Rendering PDF pages...")
+                    try:
+                        pages, _ = render_pdf_pages(pdf_bytes, max_pages=MAX_PDF_PAGES)
+                        page_texts: list[str] = []
+                        engine_used = ocr_engine
+                        for idx, page_img in enumerate(pages, start=1):
+                            progress_bar.progress(
+                                idx / len(pages),
+                                text=f"Running OCR on page {idx} of {len(pages)}...",
+                            )
+                            page_text, engine_used = extract_text_from_image(
+                                page_img, ocr_engine
+                            )
+                            page_body = page_text if page_text else "[No readable text detected]"
+                            page_texts.append(f"--- Page {idx} ---\n{page_body}")
+
+                        progress_bar.empty()
+                        combined_pdf_text = "\n\n".join(page_texts).strip()
+                        if combined_pdf_text:
+                            st.session_state["notice_text"] = combined_pdf_text
                             clear_translation_state()
                             st.success(
-                                f"Text extracted using {engine_used}. Review below and translate."
+                                f"Extracted {len(pages)} page(s) using {engine_used}. Review below and translate."
                             )
                         else:
-                            st.warning(
-                                "No readable text detected. Try a clearer, well-lit photo."
-                            )
+                            st.warning("No readable text detected in the PDF pages.")
                     except Exception as exc:
-                        st.error(f"OCR failed: {exc}")
+                        progress_bar.empty()
+                        st.error(f"PDF OCR failed: {exc}")
+            else:
+                pil_image = Image.open(uploaded_visual)
+                st.image(
+                    ImageOps.exif_transpose(pil_image),
+                    caption="Notice Preview",
+                    use_container_width=True,
+                )
+                if st.button("Extract Text with OCR", type="primary", use_container_width=True):
+                    with st.spinner("Preprocessing image & extracting text..."):
+                        try:
+                            extracted_text, engine_used = extract_text_from_image(
+                                pil_image, ocr_engine
+                            )
+                            if extracted_text:
+                                st.session_state["notice_text"] = extracted_text
+                                clear_translation_state()
+                                st.success(
+                                    f"Text extracted using {engine_used}. Review below and translate."
+                                )
+                            else:
+                                st.warning(
+                                    "No readable text detected. Try a clearer, well-lit photo."
+                                )
+                        except Exception as exc:
+                            st.error(f"OCR failed: {exc}")
 
     with tab_voice:
         speech_options = {
@@ -530,6 +967,41 @@ def main():
         if st.session_state["translation_meta"]:
             st.caption(st.session_state["translation_meta"])
 
+        current_translation = st.session_state.get(
+            "draft_translation", st.session_state["translated_text"]
+        )
+        schedule_info = extract_dates_and_times(notice_input, current_translation)
+
+        with st.container(border=True):
+            st.markdown("**📅 Dates & Deadlines**")
+            has_schedule = any(schedule_info.values())
+            if not has_schedule:
+                st.caption("No explicit Ethiopian/Gregorian dates or times detected in this notice.")
+            else:
+                if schedule_info["ethiopian_dates"]:
+                    st.markdown("**Ethiopian → Gregorian Dates:**")
+                    for item in schedule_info["ethiopian_dates"]:
+                        st.markdown(f"- {item}")
+                if schedule_info["gregorian_dates"]:
+                    st.markdown("**Gregorian Dates:**")
+                    for item in schedule_info["gregorian_dates"]:
+                        st.markdown(f"- {item}")
+                if schedule_info["times"]:
+                    st.markdown("**Ethiopian Local Time → Standard 12-Hour (+6h):**")
+                    for item in schedule_info["times"]:
+                        st.markdown(f"- {item}")
+
+        summary_info = build_notice_summary(
+            notice_input, current_translation, schedule_info
+        )
+        with st.container(border=True):
+            st.markdown("**📌 Key Points / ዋና ነጥቦች**")
+            st.markdown(f"- **Who it applies to (`ማንን ይመለከታል`):** {summary_info['who']}")
+            st.markdown(f"- **When / Deadline (`መቼ ነው / ቀነ-ገደብ`):** {summary_info['when']}")
+            st.markdown(
+                f"- **Where / Action required (`የት ነው / ምን መደረግ አለበት`):** {summary_info['where_action']}"
+            )
+
         st.markdown("### 📝 Human-in-the-Loop Post-Editing & Staff Approval")
         draft_text = st.text_area(
             "Draft Translation",
@@ -565,16 +1037,40 @@ def main():
                 if tts_note:
                     st.caption(tts_note)
 
-                st.markdown("**📋 Copy Approved Final Text**")
-                st.code(draft_text, language=None)
+        st.markdown("### 📤 Copy, Download & Share")
+        share_bundle = format_share_bundle(summary_info, draft_text or current_translation)
+        st.caption("Click the copy icon in the top-right corner of the box below to copy both Key Points and the Translation.")
+        st.code(share_bundle, language=None)
 
-                st.download_button(
-                    label="⬇️ Download Approved Translation (.txt)",
-                    data=draft_text.encode("utf-8"),
-                    file_name="approved_translated_notice.txt",
-                    mime="text/plain",
-                    use_container_width=True,
-                )
+        st.download_button(
+            label="⬇️ Download (.txt)",
+            data=share_bundle.encode("utf-8"),
+            file_name="dtu_translated_notice.txt",
+            mime="text/plain; charset=utf-8",
+            use_container_width=True,
+        )
+
+        share_text = share_bundle
+        if len(share_text) > 1500:
+            share_text = share_text[:1480].rstrip() + "\n… [truncated]"
+        encoded_text = quote(share_text, safe="")
+        app_url_encoded = quote("https://dtu-notice-translator.streamlit.app", safe="")
+        telegram_url = f"https://t.me/share/url?url={app_url_encoded}&text={encoded_text}"
+        whatsapp_url = f"https://wa.me/?text={encoded_text}"
+
+        col_tg, col_wa = st.columns(2)
+        with col_tg:
+            st.link_button(
+                "✈️ Share on Telegram",
+                telegram_url,
+                use_container_width=True,
+            )
+        with col_wa:
+            st.link_button(
+                "💬 Share on WhatsApp",
+                whatsapp_url,
+                use_container_width=True,
+            )
 
 
 if __name__ == "__main__":
