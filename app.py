@@ -1,7 +1,12 @@
 import io
+import os
+import shutil
+import subprocess
+import tempfile
 import time
 import easyocr
 import numpy as np
+import pytesseract
 import speech_recognition as sr
 import streamlit as st
 import torch
@@ -10,18 +15,25 @@ from gtts.lang import tts_langs
 from PIL import Image, ImageEnhance, ImageOps
 from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
-try:
-    import pytesseract
-    TESSERACT_AVAILABLE = True
-except ImportError:
-    TESSERACT_AVAILABLE = False
-
 MODEL_NAME = "facebook/nllb-200-distilled-600M"
 
 LANG_CODES = {
     "Amharic": "amh_Ethi",
     "English": "eng_Latn",
 }
+
+OCR_ENGINE_OPTIONS = [
+    "Amharic + English (Tesseract - amh+eng)",
+    "Amharic (Tesseract - amh)",
+    "English (EasyOCR)",
+]
+
+TESSERACT_LANG_MAP = {
+    "Amharic + English (Tesseract - amh+eng)": "amh+eng",
+    "Amharic (Tesseract - amh)": "amh",
+}
+
+SUPPORTED_AUDIO_TYPES = ["wav", "mp3", "m4a", "ogg", "webm"]
 
 st.set_page_config(
     page_title="University Notice Translator AI",
@@ -111,6 +123,7 @@ def translate_notice(text: str, direction: str) -> str:
 
 
 def preprocess_for_tesseract(pil_img: Image.Image) -> Image.Image:
+    """Fix EXIF orientation, convert to grayscale, upscale small scans, and enhance contrast/sharpness."""
     img = ImageOps.exif_transpose(pil_img).convert("L")
     if img.width < 1200:
         scale = 1200 / img.width
@@ -118,51 +131,106 @@ def preprocess_for_tesseract(pil_img: Image.Image) -> Image.Image:
             (int(img.width * scale), int(img.height * scale)),
             Image.Resampling.LANCZOS,
         )
-    return ImageEnhance.Contrast(img).enhance(1.5)
+    img = ImageOps.autocontrast(img, cutoff=1)
+    img = ImageEnhance.Contrast(img).enhance(1.5)
+    img = ImageEnhance.Sharpness(img).enhance(1.5)
+    return img
 
 
-def tesseract_has_amharic() -> bool:
-    if not TESSERACT_AVAILABLE:
-        return False
+def check_tesseract_status(ocr_engine: str) -> tuple[bool, str]:
+    """Verify Tesseract binary and required traineddata (amh/eng) are installed."""
+    if ocr_engine not in TESSERACT_LANG_MAP:
+        return True, ""
+
+    lang_code = TESSERACT_LANG_MAP[ocr_engine]
     try:
-        return "amh" in pytesseract.get_languages(config="")
-    except Exception:
-        return False
+        available_langs = set(pytesseract.get_languages(config=""))
+    except pytesseract.TesseractNotFoundError:
+        return False, (
+            "Tesseract binary (`tesseract`) was not found on this system. "
+            "Ensure `tesseract-ocr` and `tesseract-ocr-amh` are listed in `packages.txt` "
+            "(or installed via `apt-get`) and redeploy/restart the app."
+        )
+    except Exception as exc:
+        return False, f"Unable to query Tesseract languages: {exc}"
+
+    missing = [part for part in lang_code.split("+") if part not in available_langs]
+    if missing:
+        return False, (
+            f"Missing Tesseract traineddata for: {', '.join(missing)}. "
+            "Ensure `tesseract-ocr-amh` is listed in `packages.txt` (or installed via `apt-get`) "
+            "so `amh.traineddata` is available."
+        )
+
+    return True, ""
 
 
 def extract_text_from_image(pil_img: Image.Image, ocr_engine: str) -> tuple[str, str]:
-    corrected_img = ImageOps.exif_transpose(pil_img).convert("RGB")
-
     if ocr_engine == "English (EasyOCR)":
+        corrected_img = ImageOps.exif_transpose(pil_img).convert("RGB")
         reader = load_easyocr_reader()
         results = reader.readtext(np.array(corrected_img), detail=0, paragraph=True)
         return "\n".join(results).strip(), "EasyOCR (en)"
 
-    if not TESSERACT_AVAILABLE:
+    ok, err_msg = check_tesseract_status(ocr_engine)
+    if not ok:
+        raise RuntimeError(err_msg)
+
+    lang_code = TESSERACT_LANG_MAP[ocr_engine]
+    processed_image = preprocess_for_tesseract(pil_img)
+    extracted = pytesseract.image_to_string(processed_image, lang=lang_code)
+    return extracted.strip(), f"Tesseract ({lang_code})"
+
+
+def convert_audio_to_pcm_wav(audio_bytes: bytes, file_ext: str) -> bytes:
+    """Convert uploaded or browser-recorded audio to 16 kHz mono PCM WAV for SpeechRecognition."""
+    ext = (file_ext or "wav").lower().lstrip(".")
+    ffmpeg_bin = shutil.which("ffmpeg")
+
+    if not ffmpeg_bin:
+        if ext == "wav":
+            return audio_bytes
         raise RuntimeError(
-            "Tesseract (`pytesseract`) is not available in this environment. "
-            "Switch OCR Engine to 'English (EasyOCR)' or paste Amharic text directly."
+            "`ffmpeg` is required to process non-WAV audio files (.mp3, .m4a, .ogg, .webm). "
+            "Add `ffmpeg` to `packages.txt` or upload a PCM `.wav` file."
         )
 
-    available_langs = pytesseract.get_languages(config="")
-    if "amh" in available_langs and "eng" in available_langs:
-        lang = "amh+eng"
-    elif "amh" in available_langs:
-        lang = "amh"
-    else:
-        lang = "eng"
-        st.warning(
-            "Tesseract Amharic pack (`amh`) was not found; falling back to English (`eng`)."
+    with tempfile.TemporaryDirectory() as tmpdir:
+        input_path = os.path.join(tmpdir, f"input.{ext}")
+        output_path = os.path.join(tmpdir, "converted.wav")
+        with open(input_path, "wb") as f:
+            f.write(audio_bytes)
+
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-i",
+                input_path,
+                "-ac",
+                "1",
+                "-ar",
+                "16000",
+                "-sample_fmt",
+                "s16",
+                output_path,
+            ],
+            capture_output=True,
+            text=True,
         )
+        if proc.returncode != 0 or not os.path.exists(output_path):
+            raise RuntimeError(
+                f"Could not decode `.{ext}` audio file. Try another recording or `.wav`/`.mp3` file."
+            )
 
-    processed = preprocess_for_tesseract(corrected_img)
-    extracted = pytesseract.image_to_string(processed, lang=lang, config="--psm 6")
-    return extracted.strip(), f"Tesseract ({lang})"
+        with open(output_path, "rb") as f:
+            return f.read()
 
 
-def transcribe_voice(audio_bytes: bytes, speech_lang: str) -> str:
+def transcribe_voice(audio_bytes: bytes, file_ext: str, speech_lang: str) -> str:
+    wav_bytes = convert_audio_to_pcm_wav(audio_bytes, file_ext)
     recognizer = sr.Recognizer()
-    with sr.AudioFile(io.BytesIO(audio_bytes)) as source:
+    with sr.AudioFile(io.BytesIO(wav_bytes)) as source:
         audio_data = recognizer.record(source)
     return recognizer.recognize_google(audio_data, language=speech_lang).strip()
 
@@ -183,7 +251,6 @@ def synthesize_speech(text: str, target_lang: str) -> tuple[bytes | None, str | 
             )
             chosen_lang = "en"
     except Exception:
-        # Proceed directly with target_lang if fetching supported langs fails offline
         pass
 
     for lang_try in ([chosen_lang, "en"] if chosen_lang != "en" else ["en"]):
@@ -203,6 +270,14 @@ def synthesize_speech(text: str, target_lang: str) -> tuple[bytes | None, str | 
             return None, f"Could not generate audio: {exc}"
 
     return None, f"Text-to-speech is not supported for '{target_lang}'."
+
+
+def sync_ocr_engine_with_direction() -> None:
+    if st.session_state.get("direction") == "Amharic -> English":
+        if st.session_state.get("ocr_engine") not in TESSERACT_LANG_MAP:
+            st.session_state["ocr_engine"] = OCR_ENGINE_OPTIONS[0]
+    else:
+        st.session_state["ocr_engine"] = "English (EasyOCR)"
 
 
 def reset_approval() -> None:
@@ -251,7 +326,7 @@ def main():
     with st.container(border=True):
         st.title("📜 University Notice Translator AI")
         st.caption(
-            f"Amharic ↔ English Campus Notice Translator (NLLB-200, OCR & Voice) • Running on {device_label}"
+            f"Amharic ↔ English Campus Notice Translator (NLLB-200, Tesseract/EasyOCR & Voice) • Running on {device_label}"
         )
 
     direction = st.radio(
@@ -259,6 +334,7 @@ def main():
         options=["Amharic -> English", "English -> Amharic"],
         horizontal=True,
         key="direction",
+        on_change=sync_ocr_engine_with_direction,
     )
 
     tab_ocr, tab_voice, tab_text = st.tabs(
@@ -266,18 +342,20 @@ def main():
     )
 
     with tab_ocr:
-        ocr_options = ["English (EasyOCR)"]
-        if tesseract_has_amharic():
-            ocr_options.insert(0, "Amharic + English (Tesseract)")
-
         ocr_engine = st.selectbox(
             "OCR Engine",
-            options=ocr_options,
+            options=OCR_ENGINE_OPTIONS,
+            index=0,
+            key="ocr_engine",
             help=(
-                "EasyOCR reads English notices. Tesseract (`amh+eng`) appears automatically "
-                "when Tesseract with the Amharic language pack is installed."
+                "Tesseract (`amh+eng` / `amh`) extracts Amharic Ethiopic text with Pillow "
+                "grayscale + contrast/sharpness preprocessing. EasyOCR is for English-only notices."
             ),
         )
+
+        tess_ok, tess_error = check_tesseract_status(ocr_engine)
+        if not tess_ok:
+            st.error(tess_error)
 
         input_method = st.radio(
             "Image Source",
@@ -301,7 +379,7 @@ def main():
                 use_container_width=True,
             )
             if st.button("Extract Text with OCR", type="primary", use_container_width=True):
-                with st.spinner("Reading notice text from image..."):
+                with st.spinner("Preprocessing image & extracting text..."):
                     try:
                         extracted_text, engine_used = extract_text_from_image(
                             pil_image, ocr_engine
@@ -331,15 +409,53 @@ def main():
             index=default_speech_idx,
         )
 
+        st.info(
+            "Tap the microphone below to record in your browser. If your browser or mobile app "
+            "WebView denies microphone permission, upload an audio recording instead."
+        )
+
+        recorded_audio = None
         if hasattr(st, "audio_input"):
-            audio_value = st.audio_input("Record your voice notice")
+            recorded_audio = st.audio_input("Record your voice notice")
         else:
-            audio_value = None
             st.warning(
-                "Microphone recording requires `streamlit>=1.40.0`. Please upgrade Streamlit."
+                "Live browser microphone recording requires `streamlit>=1.40.0`. "
+                "Use the audio file upload fallback below."
             )
 
-        if audio_value is not None:
+        uploaded_audio = st.file_uploader(
+            "Or upload an audio file (WAV, MP3, M4A, OGG, WEBM)",
+            type=SUPPORTED_AUDIO_TYPES,
+        )
+
+        active_audio = None
+        active_ext = "wav"
+        if recorded_audio is not None and uploaded_audio is not None:
+            audio_choice = st.radio(
+                "Both a recording and an uploaded file are present — choose which to transcribe:",
+                options=["Microphone Recording", "Uploaded Audio File"],
+                horizontal=True,
+            )
+            if audio_choice == "Microphone Recording":
+                active_audio = recorded_audio
+                active_ext = (
+                    os.path.splitext(getattr(recorded_audio, "name", "mic.wav"))[1]
+                    or "wav"
+                )
+            else:
+                active_audio = uploaded_audio
+                active_ext = os.path.splitext(uploaded_audio.name)[1] or "wav"
+        elif recorded_audio is not None:
+            active_audio = recorded_audio
+            active_ext = (
+                os.path.splitext(getattr(recorded_audio, "name", "mic.wav"))[1] or "wav"
+            )
+        elif uploaded_audio is not None:
+            active_audio = uploaded_audio
+            active_ext = os.path.splitext(uploaded_audio.name)[1] or "wav"
+
+        if active_audio is not None:
+            st.audio(active_audio)
             col_v1, col_v2 = st.columns(2)
             with col_v1:
                 transcribe_only = st.button(
@@ -351,24 +467,26 @@ def main():
                 )
 
             if transcribe_only or transcribe_and_translate:
-                with st.spinner("Transcribing voice recording..."):
+                with st.spinner("Transcribing audio..."):
                     try:
                         transcript = transcribe_voice(
-                            audio_value.getvalue(), speech_options[spoken_label]
+                            active_audio.getvalue(),
+                            active_ext,
+                            speech_options[spoken_label],
                         )
                         if transcript:
                             st.session_state["notice_text"] = transcript
                             clear_translation_state()
-                            st.success("Voice transcribed into the notice editor below.")
+                            st.success("Audio transcribed into the notice editor below.")
                             if transcribe_and_translate:
                                 run_translation(transcript, direction, device_label)
                         else:
                             st.warning(
-                                "No speech detected in the recording. Please try again."
+                                "No speech detected in the audio. Please try again."
                             )
                     except sr.UnknownValueError:
                         st.warning(
-                            "Could not understand the audio clearly. Please speak closer to the mic and try again."
+                            "Could not understand the audio clearly. Speak closer to the mic or upload a clearer clip."
                         )
                     except sr.RequestError as exc:
                         st.error(f"Speech recognition service unavailable: {exc}")
@@ -386,7 +504,7 @@ def main():
         "Notice Text (Editable before translation)",
         key="notice_text",
         height=210,
-        placeholder="Paste or type your university notice here, or extract it from a photo above...",
+        placeholder="Paste or type your university notice here, or extract it from a photo or voice clip above...",
     )
 
     col_tr, col_clr = st.columns([3, 1])
@@ -402,7 +520,7 @@ def main():
 
     if translate_clicked:
         if not notice_input.strip():
-            st.warning("Please enter notice text or extract text from an image first.")
+            st.warning("Please enter notice text or extract text from an image/audio first.")
         else:
             run_translation(notice_input, direction, device_label)
 

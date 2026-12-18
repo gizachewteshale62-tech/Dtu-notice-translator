@@ -1,6 +1,8 @@
 streamlit>=1.40.0
-pillow
+Pillow
+pytesseract
 easyocr
+numpy
 transformers
 sentencepiece
 torch
