@@ -40,6 +40,56 @@ TESSERACT_LANG_MAP = {
 SUPPORTED_AUDIO_TYPES = ["wav", "mp3", "m4a", "ogg", "webm"]
 SUPPORTED_DOC_IMAGE_TYPES = ["png", "jpg", "jpeg", "webp", "bmp", "tiff", "pdf"]
 MAX_PDF_PAGES = 10
+MAX_HISTORY_ITEMS = 10
+DEFAULT_OCR_CONTRAST = 1.5
+
+DTU_GLOSSARY_AM_TO_EN = [
+    ("ደብረ ታቦር ዩኒቨርሲቲ", "Debre Tabor University", ["debre tabor", "debre tabour"]),
+    ("የሬጅስትራር ጽሕፈት ቤት", "Office of the Registrar", ["registrar's office", "office of registrar", "register office", "office of the register"]),
+    ("የሬጅስትራር ጽህፈት ቤት", "Office of the Registrar", ["registrar's office", "office of registrar", "register office", "office of the register"]),
+    ("ሬጅስትራር", "Registrar", ["register", "registry"]),
+    ("የአካዳሚክ ጉዳዮች ዳይሬክቶሬት", "Academic Affairs Directorate", ["academic affairs directory", "directorate of academic"]),
+    ("የተማሪዎች አገልግሎት ዳይሬክቶሬት", "Student Services Directorate", ["student service directory"]),
+    ("ዲፓርትመንት", "Department", ["section", "division"]),
+    ("ትምህርት ክፍል", "Department", ["education section", "education department", "teaching department", "study section", "class"]),
+    ("ኮሌጅ", "College", ["collage"]),
+    ("መደበኛ", "Regular", ["normal", "standard", "ordinary"]),
+    ("ኤክስቴንሽን", "Extension", ["extended", "continuation"]),
+    ("ተከታታይ", "Extension", ["continuous", "consecutive", "serial", "ongoing"]),
+    ("ኮርስ መጨመርና መቀነስ", "Add & Drop", ["adding and subtracting courses", "add and subtract courses", "course addition and subtraction", "add and drop courses"]),
+    ("መጨመርና መቀነስ", "Add & Drop", ["adding and subtracting", "add and subtract", "increase and decrease"]),
+    ("የማጠቃለያ ፈተና", "Final Exam", ["concluding exam", "concluding test", "summary exam", "final examination", "ending exam"]),
+    ("የመመረቂያ ጽሁፍ", "Senior Essay / Thesis", ["graduation paper", "graduation essay", "graduation writing", "graduation text"]),
+    ("የመመረቂያ ጽሑፍ", "Senior Essay / Thesis", ["graduation paper", "graduation essay", "graduation writing", "graduation text"]),
+    ("የቅድመ ምረቃ", "Undergraduate", ["pre-graduation", "before graduation", "pre-graduate"]),
+    ("የድህረ ምረቃ", "Postgraduate", ["after graduation", "post-graduation"]),
+    ("የውጤት መግለጫ", "Grade Report", ["result statement", "result description", "score report"]),
+    ("መታወቂያ ካርድ", "ID Card", ["identity card", "identification card"]),
+    ("ክሊራንስ", "Clearance", ["clearing"]),
+    ("ዶርሚተሪ", "Dormitory", ["dorm"]),
+    ("ማስታወቂያ", "Notice", ["announcement", "advertisement", "notification", "bulletin"]),
+    ("ቀነ-ገደብ", "Deadline", ["date limit", "time limit", "due date"]),
+    ("ቀነ ገደብ", "Deadline", ["date limit", "time limit", "due date"]),
+]
+
+DTU_GLOSSARY_EN_TO_AM = [
+    ("Debre Tabor University", "ደብረ ታቦር ዩኒቨርሲቲ", ["ደብረ ታቦር ዩንቨርሲቲ"]),
+    ("Office of the Registrar", "የሬጅስትራር ጽሕፈት ቤት", ["የምዝገባ ቢሮ", "የመዝገብ ቤት"]),
+    ("Registrar", "ሬጅስትራር", ["መዝጋቢ", "መዝገብ ቤት"]),
+    ("Department", "ትምህርት ክፍል (ዲፓርትመንት)", ["ክፍል", "መምሪያ"]),
+    ("College", "ኮሌጅ", ["ኮሌጁ"]),
+    ("Regular", "መደበኛ", ["የተለመደ", "ዘወትር"]),
+    ("Extension", "ተከታታይ (ኤክስቴንሽን)", ["ማራዘሚያ", "ቅጥያ"]),
+    ("Add & Drop", "ኮርስ መጨመርና መቀነስ (Add & Drop)", ["መጨመር እና መጣል", "ጨምርና ጣል"]),
+    ("Add and Drop", "ኮርስ መጨመርና መቀነስ (Add & Drop)", ["መጨመር እና መጣል", "ጨምርና ጣል"]),
+    ("Final Exam", "የማጠቃለያ ፈተና", ["የመጨረሻ ፈተና"]),
+    ("Senior Essay", "የመመረቂያ ጽሁፍ", ["የከፍተኛ ድርሰት", "የመጨረሻ ጽሁፍ"]),
+    ("Thesis", "የመመረቂያ ጽሁፍ (Thesis)", ["መላምት", "ድርሰት"]),
+    ("Undergraduate", "የቅድመ ምረቃ", ["የመጀመሪያ ዲግሪ"]),
+    ("Postgraduate", "የድህረ ምረቃ", ["ከምረቃ በኋላ"]),
+    ("Deadline", "ቀነ-ገደብ", ["የመጨረሻ ቀን", "የጊዜ ገደብ"]),
+    ("Notice", "ማስታወቂያ", ["ማሳሰቢያ", "ልብ ይበሉ"]),
+]
 
 ETH_EPOCH_JDN = 1724221  # Meskerem 1, 0001 E.C.
 
@@ -173,9 +223,11 @@ def translate_notice(text: str, direction: str) -> str:
     return "\n".join(translated_lines)
 
 
-def preprocess_for_tesseract(pil_img: Image.Image) -> Image.Image:
-    """Fix EXIF orientation, convert to grayscale, upscale small scans, and enhance contrast/sharpness."""
-    img = ImageOps.exif_transpose(pil_img).convert("L")
+def preprocess_for_tesseract(
+    pil_img: Image.Image, contrast: float = DEFAULT_OCR_CONTRAST
+) -> Image.Image:
+    """Convert to grayscale, upscale small scans, and enhance contrast/sharpness."""
+    img = pil_img.convert("L")
     if img.width < 1200:
         scale = 1200 / img.width
         img = img.resize(
@@ -183,9 +235,20 @@ def preprocess_for_tesseract(pil_img: Image.Image) -> Image.Image:
             Image.Resampling.LANCZOS,
         )
     img = ImageOps.autocontrast(img, cutoff=1)
-    img = ImageEnhance.Contrast(img).enhance(1.5)
+    img = ImageEnhance.Contrast(img).enhance(contrast)
     img = ImageEnhance.Sharpness(img).enhance(1.5)
     return img
+
+
+def apply_image_adjustments(
+    pil_img: Image.Image, angle: int = 0, contrast: float = DEFAULT_OCR_CONTRAST
+) -> tuple[Image.Image, Image.Image]:
+    """Return (rotated_upright_image, contrast_preview_image) using EXIF correction."""
+    rotated = ImageOps.exif_transpose(pil_img)
+    if angle in (90, 180, 270):
+        rotated = rotated.rotate(-angle, expand=True)
+    preview = ImageEnhance.Contrast(rotated.convert("RGB")).enhance(contrast)
+    return rotated, preview
 
 
 def check_tesseract_status(ocr_engine: str) -> tuple[bool, str]:
@@ -216,9 +279,15 @@ def check_tesseract_status(ocr_engine: str) -> tuple[bool, str]:
     return True, ""
 
 
-def extract_text_from_image(pil_img: Image.Image, ocr_engine: str) -> tuple[str, str]:
+def extract_text_from_image(
+    pil_img: Image.Image,
+    ocr_engine: str,
+    contrast: float = DEFAULT_OCR_CONTRAST,
+) -> tuple[str, str]:
     if ocr_engine == "English (EasyOCR)":
-        corrected_img = ImageOps.exif_transpose(pil_img).convert("RGB")
+        corrected_img = ImageEnhance.Contrast(
+            ImageOps.exif_transpose(pil_img).convert("RGB")
+        ).enhance(contrast)
         reader = load_easyocr_reader()
         results = reader.readtext(np.array(corrected_img), detail=0, paragraph=True)
         return "\n".join(results).strip(), "EasyOCR (en)"
@@ -228,7 +297,7 @@ def extract_text_from_image(pil_img: Image.Image, ocr_engine: str) -> tuple[str,
         raise RuntimeError(err_msg)
 
     lang_code = TESSERACT_LANG_MAP[ocr_engine]
-    processed_image = preprocess_for_tesseract(pil_img)
+    processed_image = preprocess_for_tesseract(pil_img, contrast=contrast)
     extracted = pytesseract.image_to_string(processed_image, lang=lang_code)
     return extracted.strip(), f"Tesseract ({lang_code})"
 
@@ -297,16 +366,43 @@ def format_ethiopian_time(hour: int, minute: int, period: str) -> str:
     return f"{std_hour}:{minute:02d} {ampm}"
 
 
-def extract_dates_and_times(source_text: str, translated_text: str) -> dict[str, list[str]]:
+def ethiopian_time_to_24h(hour: int, minute: int, period: str) -> tuple[int, int] | None:
+    """Convert Ethiopian local time (+6h offset) to 24-hour (hour, minute) for calendar export."""
+    if not (1 <= hour <= 12 and 0 <= minute <= 59):
+        return None
+    std_12 = (hour + 6) % 12
+    period_clean = period.strip()
+    if any(k in period_clean for k in ("ጠዋት", "ጥዋት", "ከጠዋቱ", "ንጋት", "ረፋድ")):
+        h24 = 12 if hour == 6 else std_12
+    elif any(k in period_clean for k in ("ከሰዓት", "ከሰአት", "ቀን", "ከቀኑ")):
+        h24 = std_12 + 12
+    elif any(k in period_clean for k in ("ምሽት", "ከምሽቱ", "ማታ", "ከማታው")):
+        h24 = std_12 if 6 <= hour <= 11 else std_12 + 12
+    elif any(k in period_clean for k in ("ሌሊት", "ለሊት", "ከሌሊቱ")):
+        h24 = std_12
+    else:
+        h24 = (hour + 6) % 24
+    return (h24, minute)
+
+
+def extract_dates_and_times(source_text: str, translated_text: str) -> dict:
     """Extract Ethiopian dates (with Gregorian conversion), Gregorian dates, and Ethiopian local times."""
     combined = f"{source_text}\n{translated_text}"
     ethiopian_items: list[str] = []
     gregorian_items: list[str] = []
     time_items: list[str] = []
+    calendar_events: list[tuple[datetime.date, str]] = []
+    detected_24h_times: list[tuple[int, int]] = []
     converted_greg_dates: set[datetime.date] = set()
+    seen_cal_dates: set[datetime.date] = set()
     seen_eth: set[str] = set()
     seen_greg: set[str] = set()
     seen_time: set[str] = set()
+
+    def register_cal_date(g_date: datetime.date, label: str) -> None:
+        if g_date not in seen_cal_dates:
+            seen_cal_dates.add(g_date)
+            calendar_events.append((g_date, label))
 
     month_alternation = "|".join(
         sorted(ETHIOPIAN_MONTHS.keys(), key=len, reverse=True)
@@ -334,6 +430,7 @@ def extract_dates_and_times(source_text: str, translated_text: str) -> dict[str,
             if label not in seen_eth:
                 seen_eth.add(label)
                 ethiopian_items.append(label)
+            register_cal_date(g1, label)
 
     # 1b. Single Ethiopian month-name dates: ታህሳስ 15/2019 ዓ.ም, መጋቢት 14 ቀን 2018 ዓ.ም
     eth_name_pattern = re.compile(
@@ -351,6 +448,7 @@ def extract_dates_and_times(source_text: str, translated_text: str) -> dict[str,
             if label not in seen_eth:
                 seen_eth.add(label)
                 ethiopian_items.append(label)
+            register_cal_date(g_date, label)
 
     # 1c. Numeric Ethiopian dates marked with ዓ.ም / ዓ/ም / E.C. (DD/MM/YYYY)
     eth_num_pattern = re.compile(
@@ -366,6 +464,7 @@ def extract_dates_and_times(source_text: str, translated_text: str) -> dict[str,
             if label not in seen_eth:
                 seen_eth.add(label)
                 ethiopian_items.append(label)
+            register_cal_date(g_date, label)
 
     # 2. Gregorian dates
     greg_month_alt = "|".join(sorted(GREGORIAN_MONTHS.keys(), key=len, reverse=True))
@@ -382,6 +481,7 @@ def extract_dates_and_times(source_text: str, translated_text: str) -> dict[str,
                 if lbl not in seen_greg:
                     seen_greg.add(lbl)
                     gregorian_items.append(lbl)
+                register_cal_date(gd, lbl)
         except ValueError:
             pass
 
@@ -398,6 +498,7 @@ def extract_dates_and_times(source_text: str, translated_text: str) -> dict[str,
                 if lbl not in seen_greg:
                     seen_greg.add(lbl)
                     gregorian_items.append(lbl)
+                register_cal_date(gd, lbl)
         except ValueError:
             pass
 
@@ -410,6 +511,7 @@ def extract_dates_and_times(source_text: str, translated_text: str) -> dict[str,
                 if lbl not in seen_greg:
                     seen_greg.add(lbl)
                     gregorian_items.append(lbl)
+                register_cal_date(gd, lbl)
         except ValueError:
             pass
 
@@ -427,6 +529,7 @@ def extract_dates_and_times(source_text: str, translated_text: str) -> dict[str,
         r"\b(\d{1,2}):(\d{2})\s*(?:local\s*time|LT|Ethiopian\s*time)\b",
         re.IGNORECASE,
     )
+    time_pattern_ampm = re.compile(r"\b(1[0-2]|0?[1-9]):([0-5]\d)\s*(AM|PM)\b", re.IGNORECASE)
 
     for m in time_pattern_before.finditer(combined):
         period, h_s, min_s = m.groups()
@@ -437,6 +540,9 @@ def extract_dates_and_times(source_text: str, translated_text: str) -> dict[str,
             if lbl not in seen_time:
                 seen_time.add(lbl)
                 time_items.append(lbl)
+            t24 = ethiopian_time_to_24h(h, mins, period)
+            if t24:
+                detected_24h_times.append(t24)
 
     for m in time_pattern_after.finditer(combined):
         h_s, min_s, period = m.groups()
@@ -447,6 +553,9 @@ def extract_dates_and_times(source_text: str, translated_text: str) -> dict[str,
             if lbl not in seen_time:
                 seen_time.add(lbl)
                 time_items.append(lbl)
+            t24 = ethiopian_time_to_24h(h, mins, period)
+            if t24:
+                detected_24h_times.append(t24)
 
     for m in time_pattern_lt.finditer(combined):
         h, mins = int(m.group(1)), int(m.group(2))
@@ -456,11 +565,25 @@ def extract_dates_and_times(source_text: str, translated_text: str) -> dict[str,
             if lbl not in seen_time:
                 seen_time.add(lbl)
                 time_items.append(lbl)
+            t24 = ethiopian_time_to_24h(h, mins, "")
+            if t24:
+                detected_24h_times.append(t24)
+
+    if not detected_24h_times:
+        ampm_match = time_pattern_ampm.search(combined)
+        if ampm_match:
+            h12, mins, ampm = int(ampm_match.group(1)), int(ampm_match.group(2)), ampm_match.group(3).upper()
+            h24 = (h12 % 12) + (12 if ampm == "PM" else 0)
+            detected_24h_times.append((h24, mins))
+
+    event_time = detected_24h_times[0] if detected_24h_times else (9, 0)
 
     return {
         "ethiopian_dates": ethiopian_items,
         "gregorian_dates": gregorian_items,
         "times": time_items,
+        "calendar_events": calendar_events,
+        "event_time": event_time,
     }
 
 
@@ -557,6 +680,117 @@ def format_share_bundle(summary: dict[str, str], translation_text: str) -> str:
         "📜 Translated Notice\n"
         f"{translation_text.strip()}"
     )
+
+
+def apply_dtu_glossary(
+    source_text: str, translated_text: str, direction: str
+) -> tuple[str, list[str]]:
+    """Normalize Debre Tabor University academic terms in translation output."""
+    if not translated_text.strip():
+        return translated_text, []
+
+    updated = translated_text
+    applied: list[str] = []
+
+    if direction == "Amharic -> English":
+        for amh_term, en_term, variants in DTU_GLOSSARY_AM_TO_EN:
+            if amh_term not in source_text:
+                continue
+            matched = False
+            for variant in variants:
+                pattern = re.compile(rf"\b{re.escape(variant)}\b", re.IGNORECASE)
+                if pattern.search(updated):
+                    updated = pattern.sub(en_term, updated)
+                    matched = True
+            if re.search(rf"\b{re.escape(en_term)}\b", updated, re.IGNORECASE):
+                matched = True
+            if matched and en_term not in applied:
+                applied.append(en_term)
+    else:
+        src_low = source_text.lower()
+        for en_term, amh_term, variants in DTU_GLOSSARY_EN_TO_AM:
+            if en_term.lower() not in src_low:
+                continue
+            matched = False
+            for variant in variants:
+                if variant in updated:
+                    updated = updated.replace(variant, amh_term)
+                    matched = True
+            if amh_term in updated:
+                matched = True
+            if matched and amh_term not in applied:
+                applied.append(amh_term)
+
+    return updated, applied
+
+
+def _escape_ics_text(text: str) -> str:
+    return (
+        text.replace("\\", "\\\\")
+        .replace(";", "\\;")
+        .replace(",", "\\,")
+        .replace("\r\n", "\\n")
+        .replace("\n", "\\n")
+    )
+
+
+def build_ics_calendar(
+    schedule_info: dict, summary_info: dict[str, str], notice_title: str, translation_text: str
+) -> bytes | None:
+    """Generate a standards-compliant UTF-8 .ics calendar file for detected notice dates."""
+    events: list[tuple[datetime.date, str]] = schedule_info.get("calendar_events", [])
+    if not events:
+        return None
+
+    hour_24, minute = schedule_info.get("event_time", (9, 0))
+    now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    clean_title = _truncate_line(notice_title or "DTU Notice Deadline", max_len=70)
+
+    desc_body = (
+        f"Who: {summary_info.get('who', '')}\n"
+        f"When: {summary_info.get('when', '')}\n"
+        f"Action: {summary_info.get('where_action', '')}\n\n"
+        f"{_truncate_line(translation_text, max_len=500)}"
+    )
+
+    lines = [
+        "BEGIN:VCALENDAR",
+        "VERSION:2.0",
+        "PRODID:-//DTU Notice Translator AI//EN",
+        "CALSCALE:GREGORIAN",
+        "METHOD:PUBLISH",
+        "BEGIN:VTIMEZONE",
+        "TZID:Africa/Addis_Ababa",
+        "BEGIN:STANDARD",
+        "DTSTART:19700101T000000",
+        "TZOFFSETFROM:+0300",
+        "TZOFFSETTO:+0300",
+        "TZNAME:EAT",
+        "END:STANDARD",
+        "END:VTIMEZONE",
+    ]
+
+    for idx, (ev_date, ev_label) in enumerate(events[:5], start=1):
+        start_dt = datetime.datetime(ev_date.year, ev_date.month, ev_date.day, hour_24, minute, 0)
+        end_dt = start_dt + datetime.timedelta(hours=1)
+        uid = f"dtu-notice-{ev_date.strftime('%Y%m%d')}-{idx}-{int(time.time())}@dtu-notice-translator"
+        ev_summary = f"DTU Notice: {clean_title}"
+        ev_desc = f"Detected Date: {ev_label}\n{desc_body}"
+        lines.extend(
+            [
+                "BEGIN:VEVENT",
+                f"UID:{uid}",
+                f"DTSTAMP:{now_utc}",
+                f"DTSTART;TZID=Africa/Addis_Ababa:{start_dt.strftime('%Y%m%dT%H%M%S')}",
+                f"DTEND;TZID=Africa/Addis_Ababa:{end_dt.strftime('%Y%m%dT%H%M%S')}",
+                f"SUMMARY:{_escape_ics_text(ev_summary)}",
+                f"DESCRIPTION:{_escape_ics_text(ev_desc)}",
+                "END:VEVENT",
+            ]
+        )
+
+    lines.append("END:VCALENDAR")
+    return ("\r\n".join(lines) + "\r\n").encode("utf-8")
 
 
 def convert_audio_to_pcm_wav(audio_bytes: bytes, file_ext: str) -> bytes:
@@ -665,23 +899,82 @@ def clear_translation_state() -> None:
     st.session_state["translated_text"] = ""
     st.session_state["draft_translation"] = ""
     st.session_state["translation_meta"] = ""
+    st.session_state["glossary_applied"] = []
     st.session_state["staff_approved"] = False
 
 
-def run_translation(notice_input: str, direction: str, device_label: str) -> None:
+def save_to_history(
+    source_text: str,
+    translated_text: str,
+    direction: str,
+    meta: str,
+    glossary_terms: list[str],
+) -> None:
+    first_line = next(
+        (ln.strip() for ln in source_text.splitlines() if ln.strip() and not ln.strip().startswith("--- Page ")),
+        "Untitled Notice",
+    )
+    entry = {
+        "timestamp": datetime.datetime.now().strftime("%b %d %H:%M"),
+        "title": _truncate_line(first_line, max_len=36),
+        "direction": direction,
+        "source_text": source_text,
+        "translated_text": translated_text,
+        "translation_meta": meta,
+        "glossary_applied": glossary_terms,
+    }
+    history = [
+        item
+        for item in st.session_state.get("notice_history", [])
+        if not (
+            item.get("source_text") == source_text
+            and item.get("direction") == direction
+        )
+    ]
+    history.insert(0, entry)
+    st.session_state["notice_history"] = history[:MAX_HISTORY_ITEMS]
+
+
+def restore_history_item(item: dict) -> None:
+    st.session_state["notice_text"] = item["source_text"]
+    st.session_state["translated_text"] = item["translated_text"]
+    st.session_state["draft_translation"] = item["translated_text"]
+    st.session_state["direction"] = item["direction"]
+    st.session_state["translated_lang"] = (
+        "en" if item["direction"] == "Amharic -> English" else "am"
+    )
+    st.session_state["translation_meta"] = item.get("translation_meta", "")
+    st.session_state["glossary_applied"] = item.get("glossary_applied", [])
+    st.session_state["staff_approved"] = False
+
+
+def clear_history() -> None:
+    st.session_state["notice_history"] = []
+
+
+def run_translation(
+    notice_input: str,
+    direction: str,
+    device_label: str,
+    use_glossary: bool = True,
+) -> None:
     start = time.time()
     with st.spinner("Translating with Meta NLLB-200..."):
         result = translate_notice(notice_input, direction)
+    applied_terms: list[str] = []
+    if use_glossary:
+        result, applied_terms = apply_dtu_glossary(notice_input, result, direction)
     elapsed = time.time() - start
+    meta = f"Translated in {elapsed:.2f}s using `{MODEL_NAME}` on {device_label}."
     st.session_state["translated_text"] = result
     st.session_state["draft_translation"] = result
     st.session_state["staff_approved"] = False
     st.session_state["translated_lang"] = (
         "en" if direction == "Amharic -> English" else "am"
     )
-    st.session_state["translation_meta"] = (
-        f"Translated in {elapsed:.2f}s using `{MODEL_NAME}` on {device_label}."
-    )
+    st.session_state["translation_meta"] = meta
+    st.session_state["glossary_applied"] = applied_terms
+    save_to_history(notice_input, result, direction, meta, applied_terms)
 
 
 def main():
@@ -697,6 +990,32 @@ def main():
         st.session_state["translation_meta"] = ""
     if "staff_approved" not in st.session_state:
         st.session_state["staff_approved"] = False
+    if "notice_history" not in st.session_state:
+        st.session_state["notice_history"] = []
+    if "glossary_applied" not in st.session_state:
+        st.session_state["glossary_applied"] = []
+
+    with st.sidebar:
+        st.subheader("🕒 Saved Notice History")
+        history_items = st.session_state["notice_history"]
+        if not history_items:
+            st.caption("Your last 10 translated notices will appear here.")
+        else:
+            st.button(
+                "🗑️ Clear history",
+                on_click=clear_history,
+                use_container_width=True,
+            )
+            st.divider()
+            for idx, item in enumerate(history_items):
+                dir_badge = "AM→EN" if item["direction"] == "Amharic -> English" else "EN→AM"
+                st.button(
+                    f"[{dir_badge}] {item['title']} • {item['timestamp']}",
+                    key=f"history_item_{idx}",
+                    on_click=restore_history_item,
+                    args=(item,),
+                    use_container_width=True,
+                )
 
     device_label = "GPU (CUDA)" if torch.cuda.is_available() else "CPU"
 
@@ -810,16 +1129,36 @@ def main():
                         st.error(f"PDF OCR failed: {exc}")
             else:
                 pil_image = Image.open(uploaded_visual)
+                col_rot, col_con = st.columns(2)
+                with col_rot:
+                    rotate_angle = st.selectbox(
+                        "Rotate Image",
+                        options=[0, 90, 180, 270],
+                        format_func=lambda deg: f"{deg}°",
+                        index=0,
+                    )
+                with col_con:
+                    contrast_level = st.slider(
+                        "Contrast",
+                        min_value=0.8,
+                        max_value=2.5,
+                        value=DEFAULT_OCR_CONTRAST,
+                        step=0.1,
+                    )
+
+                rotated_image, preview_image = apply_image_adjustments(
+                    pil_image, angle=rotate_angle, contrast=contrast_level
+                )
                 st.image(
-                    ImageOps.exif_transpose(pil_image),
-                    caption="Notice Preview",
+                    preview_image,
+                    caption=f"Adjusted Notice Preview ({rotate_angle}°, Contrast {contrast_level:.1f}x)",
                     use_container_width=True,
                 )
                 if st.button("Extract Text with OCR", type="primary", use_container_width=True):
                     with st.spinner("Preprocessing image & extracting text..."):
                         try:
                             extracted_text, engine_used = extract_text_from_image(
-                                pil_image, ocr_engine
+                                rotated_image, ocr_engine, contrast=contrast_level
                             )
                             if extracted_text:
                                 st.session_state["notice_text"] = extracted_text
@@ -916,7 +1255,12 @@ def main():
                             clear_translation_state()
                             st.success("Audio transcribed into the notice editor below.")
                             if transcribe_and_translate:
-                                run_translation(transcript, direction, device_label)
+                                run_translation(
+                                    transcript,
+                                    direction,
+                                    device_label,
+                                    st.session_state.get("use_dtu_glossary", True),
+                                )
                         else:
                             st.warning(
                                 "No speech detected in the audio. Please try again."
@@ -944,6 +1288,13 @@ def main():
         placeholder="Paste or type your university notice here, or extract it from a photo or voice clip above...",
     )
 
+    use_glossary = st.toggle(
+        "Apply DTU Academic Glossary",
+        value=True,
+        key="use_dtu_glossary",
+        help="Normalizes Debre Tabor University terms (Registrar, Department, Regular, Extension, Add & Drop, Final Exam, Senior Essay / Thesis, Notice, Deadline).",
+    )
+
     col_tr, col_clr = st.columns([3, 1])
     with col_tr:
         translate_clicked = st.button(
@@ -959,22 +1310,34 @@ def main():
         if not notice_input.strip():
             st.warning("Please enter notice text or extract text from an image/audio first.")
         else:
-            run_translation(notice_input, direction, device_label)
+            run_translation(notice_input, direction, device_label, use_glossary)
 
     if st.session_state["translated_text"]:
         st.divider()
         st.subheader("AI Translation Result")
         if st.session_state["translation_meta"]:
             st.caption(st.session_state["translation_meta"])
+        if st.session_state.get("glossary_applied"):
+            st.caption(
+                "📚 DTU Glossary normalized: "
+                + ", ".join(st.session_state["glossary_applied"])
+            )
 
         current_translation = st.session_state.get(
             "draft_translation", st.session_state["translated_text"]
         )
         schedule_info = extract_dates_and_times(notice_input, current_translation)
+        summary_info = build_notice_summary(
+            notice_input, current_translation, schedule_info
+        )
 
         with st.container(border=True):
             st.markdown("**📅 Dates & Deadlines**")
-            has_schedule = any(schedule_info.values())
+            has_schedule = bool(
+                schedule_info["ethiopian_dates"]
+                or schedule_info["gregorian_dates"]
+                or schedule_info["times"]
+            )
             if not has_schedule:
                 st.caption("No explicit Ethiopian/Gregorian dates or times detected in this notice.")
             else:
@@ -991,9 +1354,22 @@ def main():
                     for item in schedule_info["times"]:
                         st.markdown(f"- {item}")
 
-        summary_info = build_notice_summary(
-            notice_input, current_translation, schedule_info
-        )
+                notice_title = next(
+                    (ln.strip() for ln in notice_input.splitlines() if ln.strip()),
+                    "DTU Notice Deadline",
+                )
+                ics_bytes = build_ics_calendar(
+                    schedule_info, summary_info, notice_title, current_translation
+                )
+                if ics_bytes is not None:
+                    st.download_button(
+                        label="📅 Add to Calendar (.ics)",
+                        data=ics_bytes,
+                        file_name="dtu_notice_deadline.ics",
+                        mime="text/calendar; charset=utf-8",
+                        use_container_width=True,
+                    )
+
         with st.container(border=True):
             st.markdown("**📌 Key Points / ዋና ነጥቦች**")
             st.markdown(f"- **Who it applies to (`ማንን ይመለከታል`):** {summary_info['who']}")
