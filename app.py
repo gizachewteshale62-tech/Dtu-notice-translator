@@ -10,9 +10,11 @@ import pytesseract
 import speech_recognition as sr
 import streamlit as st
 import torch
+from docx import Document
 from gtts import gTTS
 from gtts.lang import tts_langs
 from PIL import Image, ImageEnhance, ImageOps
+from pypdf import PdfReader
 from transformers import AutoModelForSeq2SeqLM, AutoTokenizer
 
 MODEL_NAME = "facebook/nllb-200-distilled-600M"
@@ -32,8 +34,6 @@ TESSERACT_LANG_MAP = {
     "Amharic + English (Tesseract - amh+eng)": "amh+eng",
     "Amharic (Tesseract - amh)": "amh",
 }
-
-SUPPORTED_AUDIO_TYPES = ["wav", "mp3", "m4a", "ogg", "webm"]
 
 st.set_page_config(
     page_title="University Notice Translator AI",
@@ -235,6 +235,43 @@ def transcribe_voice(audio_bytes: bytes, file_ext: str, speech_lang: str) -> str
     return recognizer.recognize_google(audio_data, language=speech_lang).strip()
 
 
+def extract_text_from_document(uploaded_file) -> str:
+    """Extract Amharic/English text from uploaded .txt, .docx, or .pdf files."""
+    ext = os.path.splitext(uploaded_file.name)[1].lower().lstrip(".")
+    raw_bytes = uploaded_file.getvalue()
+
+    if ext == "txt":
+        for encoding in ("utf-8-sig", "utf-8", "utf-16"):
+            try:
+                return raw_bytes.decode(encoding).strip()
+            except UnicodeDecodeError:
+                continue
+        return raw_bytes.decode("latin-1", errors="replace").strip()
+
+    if ext == "docx":
+        doc = Document(io.BytesIO(raw_bytes))
+        blocks = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
+        for table in doc.tables:
+            for row in table.rows:
+                row_text = " | ".join(
+                    cell.text.strip() for cell in row.cells if cell.text.strip()
+                )
+                if row_text:
+                    blocks.append(row_text)
+        return "\n".join(blocks).strip()
+
+    if ext == "pdf":
+        reader = PdfReader(io.BytesIO(raw_bytes))
+        pages_text = []
+        for page in reader.pages:
+            page_txt = page.extract_text() or ""
+            if page_txt.strip():
+                pages_text.append(page_txt.strip())
+        return "\n\n".join(pages_text).strip()
+
+    raise ValueError(f"Unsupported document type: .{ext}")
+
+
 @st.cache_data(show_spinner=False)
 def synthesize_speech(text: str, target_lang: str) -> tuple[bytes | None, str | None]:
     if not text.strip():
@@ -320,6 +357,8 @@ def main():
         st.session_state["translation_meta"] = ""
     if "staff_approved" not in st.session_state:
         st.session_state["staff_approved"] = False
+    if "last_uploaded_doc" not in st.session_state:
+        st.session_state["last_uploaded_doc"] = None
 
     device_label = "GPU (CUDA)" if torch.cuda.is_available() else "CPU"
 
@@ -410,8 +449,7 @@ def main():
         )
 
         st.info(
-            "Tap the microphone below to record in your browser. If your browser or mobile app "
-            "WebView denies microphone permission, upload an audio recording instead."
+            "Tap the microphone below to record in your browser, or upload a text document below."
         )
 
         recorded_audio = None
@@ -419,43 +457,13 @@ def main():
             recorded_audio = st.audio_input("Record your voice notice")
         else:
             st.warning(
-                "Live browser microphone recording requires `streamlit>=1.40.0`. "
-                "Use the audio file upload fallback below."
+                "Live browser microphone recording requires `streamlit>=1.40.0`."
             )
 
-        uploaded_audio = st.file_uploader(
-            "Or upload an audio file (WAV, MP3, M4A, OGG, WEBM)",
-            type=SUPPORTED_AUDIO_TYPES,
-        )
-
-        active_audio = None
-        active_ext = "wav"
-        if recorded_audio is not None and uploaded_audio is not None:
-            audio_choice = st.radio(
-                "Both a recording and an uploaded file are present — choose which to transcribe:",
-                options=["Microphone Recording", "Uploaded Audio File"],
-                horizontal=True,
-            )
-            if audio_choice == "Microphone Recording":
-                active_audio = recorded_audio
-                active_ext = (
-                    os.path.splitext(getattr(recorded_audio, "name", "mic.wav"))[1]
-                    or "wav"
-                )
-            else:
-                active_audio = uploaded_audio
-                active_ext = os.path.splitext(uploaded_audio.name)[1] or "wav"
-        elif recorded_audio is not None:
-            active_audio = recorded_audio
-            active_ext = (
+        if recorded_audio is not None:
+            recorded_ext = (
                 os.path.splitext(getattr(recorded_audio, "name", "mic.wav"))[1] or "wav"
             )
-        elif uploaded_audio is not None:
-            active_audio = uploaded_audio
-            active_ext = os.path.splitext(uploaded_audio.name)[1] or "wav"
-
-        if active_audio is not None:
-            st.audio(active_audio)
             col_v1, col_v2 = st.columns(2)
             with col_v1:
                 transcribe_only = st.button(
@@ -467,31 +475,58 @@ def main():
                 )
 
             if transcribe_only or transcribe_and_translate:
-                with st.spinner("Transcribing audio..."):
+                with st.spinner("Transcribing voice recording..."):
                     try:
                         transcript = transcribe_voice(
-                            active_audio.getvalue(),
-                            active_ext,
+                            recorded_audio.getvalue(),
+                            recorded_ext,
                             speech_options[spoken_label],
                         )
                         if transcript:
                             st.session_state["notice_text"] = transcript
                             clear_translation_state()
-                            st.success("Audio transcribed into the notice editor below.")
+                            st.success("Voice transcribed into the notice editor below.")
                             if transcribe_and_translate:
                                 run_translation(transcript, direction, device_label)
                         else:
                             st.warning(
-                                "No speech detected in the audio. Please try again."
+                                "No speech detected in the recording. Please try again."
                             )
                     except sr.UnknownValueError:
                         st.warning(
-                            "Could not understand the audio clearly. Speak closer to the mic or upload a clearer clip."
+                            "Could not understand the audio clearly. Speak closer to the mic and try again."
                         )
                     except sr.RequestError as exc:
                         st.error(f"Speech recognition service unavailable: {exc}")
                     except Exception as exc:
                         st.error(f"Voice transcription failed: {exc}")
+
+        uploaded_doc = st.file_uploader(
+            "Or upload a text file (TXT, DOCX, PDF)",
+            type=["txt", "docx", "pdf"],
+        )
+
+        if uploaded_doc is None:
+            st.session_state["last_uploaded_doc"] = None
+        else:
+            doc_sig = f"{uploaded_doc.name}:{uploaded_doc.size}"
+            if st.session_state.get("last_uploaded_doc") != doc_sig:
+                try:
+                    extracted_doc_text = extract_text_from_document(uploaded_doc)
+                    st.session_state["last_uploaded_doc"] = doc_sig
+                    if extracted_doc_text:
+                        st.session_state["notice_text"] = extracted_doc_text
+                        clear_translation_state()
+                        st.success(
+                            f"Loaded text from `{uploaded_doc.name}` into the notice editor below."
+                        )
+                    else:
+                        st.warning(
+                            f"No embedded text found in `{uploaded_doc.name}`. "
+                            "If this is a scanned PDF, take a photo/screenshot and use Camera / Image OCR."
+                        )
+                except Exception as exc:
+                    st.error(f"Could not read `{uploaded_doc.name}`: {exc}")
 
     with tab_text:
         st.info(

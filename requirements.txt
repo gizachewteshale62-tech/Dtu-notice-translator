@@ -8,3 +8,5 @@ sentencepiece
 torch
 gTTS
 SpeechRecognition
+python-docx
+pypdf
